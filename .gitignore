@@ -1,0 +1,12 @@
+# Dependências do Node.js
+node_modules/
+
+# Banco de dados SQLite (contém dados locais)
+backend/supermercado.db
+
+# Logs
+*.log
+
+# Arquivos de sistema operacional
+.DS_Store
+Thumbs.db
