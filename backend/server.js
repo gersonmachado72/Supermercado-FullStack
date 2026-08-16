@@ -5,45 +5,46 @@ const db = require('./database');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Middleware para parsing de JSON
 app.use(express.json());
-
-// Servir arquivos estáticos da raiz do projeto (frontend)
 app.use(express.static(path.join(__dirname, '..')));
 
 // ========== API ROUTES ==========
 
 // --- PRODUTOS ---
+// GET: lista apenas produtos ativos
 app.get('/api/produtos', (req, res) => {
-  const produtos = db.prepare('SELECT * FROM produtos').all();
+  const produtos = db.prepare('SELECT * FROM produtos WHERE ativo = 1').all();
   res.json(produtos);
 });
 
+// POST: cria produto (ativo por padrão)
 app.post('/api/produtos', (req, res) => {
   const { nome, quantidade, preco } = req.body;
   if (!nome || quantidade == null || preco == null) {
     return res.status(400).json({ error: 'Campos obrigatórios: nome, quantidade, preco' });
   }
-  const stmt = db.prepare('INSERT INTO produtos (nome, quantidade, preco) VALUES (?, ?, ?)');
+  const stmt = db.prepare('INSERT INTO produtos (nome, quantidade, preco, ativo) VALUES (?, ?, ?, 1)');
   const result = stmt.run(nome, quantidade, preco);
-  res.status(201).json({ id: result.lastInsertRowid, nome, quantidade, preco });
+  res.status(201).json({ id: result.lastInsertRowid, nome, quantidade, preco, ativo: 1 });
 });
 
+// PUT: atualiza produto
 app.put('/api/produtos/:id', (req, res) => {
   const { id } = req.params;
   const { nome, quantidade, preco } = req.body;
-  const stmt = db.prepare('UPDATE produtos SET nome = ?, quantidade = ?, preco = ? WHERE id = ?');
+  const stmt = db.prepare('UPDATE produtos SET nome = ?, quantidade = ?, preco = ? WHERE id = ? AND ativo = 1');
   const result = stmt.run(nome, quantidade, preco, id);
   if (result.changes === 0) return res.status(404).json({ error: 'Produto não encontrado' });
-  res.json({ id: Number(id), nome, quantidade, preco });
+  res.json({ id: Number(id), nome, quantidade, preco, ativo: 1 });
 });
 
+// DELETE: soft delete (marca como inativo)
 app.delete('/api/produtos/:id', (req, res) => {
   const { id } = req.params;
-  const stmt = db.prepare('DELETE FROM produtos WHERE id = ?');
+  const stmt = db.prepare('UPDATE produtos SET ativo = 0 WHERE id = ?');
   const result = stmt.run(id);
   if (result.changes === 0) return res.status(404).json({ error: 'Produto não encontrado' });
-  res.json({ success: true });
+  res.json({ success: true, message: 'Produto desativado com sucesso' });
 });
 
 // --- CLIENTES ---
@@ -71,7 +72,6 @@ app.put('/api/clientes/:id', (req, res) => {
 
 app.delete('/api/clientes/:id', (req, res) => {
   const { id } = req.params;
-  // Deleta cliente e suas vendas associadas (itens e vendas)
   const deleteItens = db.prepare('DELETE FROM itens_venda WHERE vendaId IN (SELECT id FROM vendas WHERE clienteId = ?)');
   const deleteVendas = db.prepare('DELETE FROM vendas WHERE clienteId = ?');
   const deleteCliente = db.prepare('DELETE FROM clientes WHERE id = ?');
@@ -88,7 +88,6 @@ app.delete('/api/clientes/:id', (req, res) => {
 // --- VENDAS ---
 app.get('/api/vendas', (req, res) => {
   const vendas = db.prepare('SELECT * FROM vendas ORDER BY id DESC').all();
-  // Para cada venda, buscar itens
   for (let venda of vendas) {
     venda.itens = db.prepare('SELECT * FROM itens_venda WHERE vendaId = ?').all(venda.id);
   }
@@ -104,10 +103,9 @@ app.post('/api/vendas', (req, res) => {
   let total = 0;
   const itensProcessados = [];
   
-  // Verificar estoque e calcular total
   for (let item of itens) {
-    const produto = db.prepare('SELECT * FROM produtos WHERE id = ?').get(item.produtoId);
-    if (!produto) return res.status(400).json({ error: `Produto ${item.produtoId} não encontrado` });
+    const produto = db.prepare('SELECT * FROM produtos WHERE id = ? AND ativo = 1').get(item.produtoId);
+    if (!produto) return res.status(400).json({ error: `Produto ${item.produtoId} não encontrado ou inativo` });
     if (produto.quantidade < item.quantidade) {
       return res.status(400).json({ error: `Estoque insuficiente para ${produto.nome}` });
     }
@@ -141,7 +139,6 @@ app.delete('/api/vendas/:id', (req, res) => {
   const venda = db.prepare('SELECT * FROM vendas WHERE id = ?').get(id);
   if (!venda) return res.status(404).json({ error: 'Venda não encontrada' });
   
-  // Restaurar estoque
   const itens = db.prepare('SELECT * FROM itens_venda WHERE vendaId = ?').all(id);
   const updateEstoque = db.prepare('UPDATE produtos SET quantidade = quantidade + ? WHERE id = ?');
   
@@ -156,13 +153,13 @@ app.delete('/api/vendas/:id', (req, res) => {
   res.json({ success: true });
 });
 
-// --- RELATÓRIOS (API auxiliar para exportação) ---
+// --- RELATÓRIOS ---
 app.get('/api/relatorios/geral', (req, res) => {
-  const totalProdutos = db.prepare('SELECT COUNT(*) AS total FROM produtos').get().total;
+  const totalProdutos = db.prepare('SELECT COUNT(*) AS total FROM produtos WHERE ativo = 1').get().total;
   const totalClientes = db.prepare('SELECT COUNT(*) AS total FROM clientes').get().total;
   const totalVendas = db.prepare('SELECT COUNT(*) AS total FROM vendas').get().total;
   const faturamento = db.prepare('SELECT SUM(total) as total FROM vendas').get().total || 0;
-  const estoqueValor = db.prepare('SELECT SUM(quantidade * preco) as total FROM produtos').get().total || 0;
+  const estoqueValor = db.prepare('SELECT SUM(quantidade * preco) as total FROM produtos WHERE ativo = 1').get().total || 0;
   
   res.json({
     totalProdutos,

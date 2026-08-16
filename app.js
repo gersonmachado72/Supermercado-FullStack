@@ -1,7 +1,7 @@
 // ========== CONFIGURAÇÃO DA API ==========
 const API_BASE = 'http://localhost:3000/api';
 
-// Cache local para operações rápidas (memoização)
+// Cache local para operações rápidas
 let cacheProdutos = [];
 let cacheClientes = [];
 
@@ -29,28 +29,10 @@ async function carregarVendas() {
     return fetchJSON(`${API_BASE}/vendas`);
 }
 
-// Relatório geral (via API, não mais necessário worker, mas manteremos para exemplo)
+// Relatório geral
 async function relatorioGeral() {
     return fetchJSON(`${API_BASE}/relatorios/geral`);
 }
-
-// ========== MEMOIZAÇÃO (local) ==========
-function memoizar(fn) {
-    const cache = new Map();
-    return (...args) => {
-        const chave = JSON.stringify(args);
-        if (cache.has(chave)) return cache.get(chave);
-        const resultado = fn(...args);
-        cache.set(chave, resultado);
-        return resultado;
-    };
-}
-
-const calcularValorEstoque = memoizar((lista) => {
-    let total = 0;
-    for (let p of lista) total += p.quantidade * p.preco;
-    return total;
-});
 
 // ========== UI E NAVEGAÇÃO ==========
 function trocarSecao(id) {
@@ -109,16 +91,33 @@ function renderProdutos(lista = null) {
     }
 }
 
-// Busca/filtro
+// ========== BUSCA/FILTRO (CORRIGIDO) ==========
 if (buscaInput) {
     buscaInput.addEventListener('input', () => {
-        const termo = buscaInput.value.toLowerCase();
-        const filtrados = cacheProdutos.filter(p => p.nome.toLowerCase().includes(termo));
-        renderProdutos(filtrados);
+        const termo = buscaInput.value.trim().toLowerCase();
+        if (termo === '') {
+            renderProdutos(cacheProdutos);
+        } else {
+            const filtrados = cacheProdutos.filter(p => 
+                p.nome.toLowerCase().includes(termo)
+            );
+            renderProdutos(filtrados);
+        }
+    });
+    
+    // Também buscar ao pressionar Enter (caso o input não dispare 'input')
+    buscaInput.addEventListener('keyup', (e) => {
+        if (e.key === 'Enter') {
+            const termo = buscaInput.value.trim().toLowerCase();
+            const filtrados = termo === '' 
+                ? cacheProdutos 
+                : cacheProdutos.filter(p => p.nome.toLowerCase().includes(termo));
+            renderProdutos(filtrados);
+        }
     });
 }
 
-// Delegação de eventos
+// Delegação de eventos para produtos
 if (listaProdutos) {
     listaProdutos.addEventListener('click', async (e) => {
         const btn = e.target.closest('button');
@@ -126,9 +125,14 @@ if (listaProdutos) {
         const id = parseInt(btn.dataset.id);
         if (btn.classList.contains('btn-remover')) {
             if (confirm('Remover este produto?')) {
-                await fetch(`${API_BASE}/produtos/${id}`, { method: 'DELETE' });
-                await carregarProdutos();
-                renderProdutos();
+                try {
+                    await fetch(`${API_BASE}/produtos/${id}`, { method: 'DELETE' });
+                    await carregarProdutos();
+                    renderProdutos();
+                } catch (err) {
+                    console.error('Erro ao excluir:', err);
+                    alert('Não foi possível excluir o produto.');
+                }
             }
         } else if (btn.classList.contains('btn-editar')) {
             const produto = cacheProdutos.find(p => p.id === id);
@@ -165,26 +169,31 @@ if (formProduto) {
         }
         const id = inputId.value ? parseInt(inputId.value) : null;
         const body = { nome, quantidade, preco };
-        if (id) {
-            await fetch(`${API_BASE}/produtos/${id}`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
-            });
-        } else {
-            await fetch(`${API_BASE}/produtos`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
-            });
+        try {
+            if (id) {
+                await fetch(`${API_BASE}/produtos/${id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+            } else {
+                await fetch(`${API_BASE}/produtos`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+            }
+            formProduto.reset();
+            inputId.value = '';
+            btnSalvar.textContent = 'Adicionar';
+            btnCancelar.style.display = 'none';
+            await carregarProdutos();
+            renderProdutos();
+            atualizarSelectsProduto();
+        } catch (err) {
+            console.error('Erro ao salvar produto:', err);
+            alert('Erro ao salvar produto.');
         }
-        formProduto.reset();
-        inputId.value = '';
-        btnSalvar.textContent = 'Adicionar';
-        btnCancelar.style.display = 'none';
-        await carregarProdutos();
-        renderProdutos();
-        atualizarSelectsProduto();
     });
 }
 
@@ -232,8 +241,6 @@ function renderClientes() {
         if (msgClientesVazia) msgClientesVazia.style.display = 'none';
         cacheClientes.forEach(c => {
             const li = document.createElement('li');
-            // O total gasto precisaria de uma consulta separada, vamos simplificar exibindo só nome/email
-            // Poderíamos buscar vendas, mas para desempenho deixaremos sem total na lista
             li.innerHTML = `
                 <span>${c.nome} (${c.email || 'sem e-mail'})</span>
                 <span class="acoes">
@@ -397,7 +404,6 @@ async function renderVendas() {
     }
 }
 
-// Delegação para excluir venda
 if (listaVendas) {
     listaVendas.addEventListener('click', async (e) => {
         const btn = e.target.closest('.btn-remover-venda');
@@ -499,7 +505,6 @@ if (btnRelatorioCliente) {
         if (!selectClienteRelatorio || !outputRelatorioCliente) return;
         const clienteId = parseInt(selectClienteRelatorio.value);
         if (!clienteId) return alert('Selecione um cliente');
-        // Buscar todas as vendas e filtrar pelo cliente
         const vendas = await carregarVendas();
         const vendasCliente = vendas.filter(v => v.clienteId === clienteId);
         const totalGasto = vendasCliente.reduce((acc, v) => acc + v.total, 0);

@@ -10,7 +10,8 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     nome TEXT NOT NULL,
     quantidade INTEGER NOT NULL DEFAULT 0,
-    preco REAL NOT NULL
+    preco REAL NOT NULL,
+    ativo INTEGER NOT NULL DEFAULT 1
   );
 
   CREATE TABLE IF NOT EXISTS clientes (
@@ -37,6 +38,13 @@ db.exec(`
     FOREIGN KEY (produtoId) REFERENCES produtos(id)
   );
 `);
+
+// Verifica se a coluna 'ativo' existe (para bancos criados antes da atualização)
+const colunas = db.prepare("PRAGMA table_info(produtos)").all();
+const temColunaAtivo = colunas.some(col => col.name === 'ativo');
+if (!temColunaAtivo) {
+  db.exec("ALTER TABLE produtos ADD COLUMN ativo INTEGER NOT NULL DEFAULT 1");
+}
 
 // Insere dados iniciais se as tabelas estiverem vazias
 const countProdutos = db.prepare('SELECT COUNT(*) AS total FROM produtos').get().total;
