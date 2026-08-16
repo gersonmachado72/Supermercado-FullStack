@@ -1,5 +1,6 @@
 // ========== CONFIGURAÇÃO DA API ==========
-const API_BASE = 'http://localhost:3000/api';
+// Detecta automaticamente se está em produção (Render) ou local
+const API_BASE = window.location.origin + '/api';
 
 // Cache local para operações rápidas
 let cacheProdutos = [];
