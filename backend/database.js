@@ -1,8 +1,8 @@
-const Database = require('better-sqlite3');
+const sqlite3 = require('sqlite3').verbose();
 const path = require('path');
 
 const dbPath = path.join(__dirname, 'supermercado.db');
-const db = new Database(dbPath);
+const db = new sqlite3.Database(dbPath);
 
 // Cria as tabelas se não existirem
 db.exec(`
