@@ -1,175 +1,267 @@
 const express = require('express');
 const path = require('path');
-const db = require('./database');
+const sqlite3 = require('sqlite3').verbose();
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Middleware
 app.use(express.json());
 app.use(express.static(path.join(__dirname, '..')));
 
-// ========== API ROUTES ==========
+// Conectar ao banco
+const dbPath = path.join(__dirname, 'supermercado.db');
+const db = new sqlite3.Database(dbPath);
 
-// --- PRODUTOS ---
-// GET: lista apenas produtos ativos
-app.get('/api/produtos', (req, res) => {
-  const produtos = db.prepare('SELECT * FROM produtos WHERE ativo = 1').all();
-  res.json(produtos);
-});
-
-// POST: cria produto (ativo por padrão)
-app.post('/api/produtos', (req, res) => {
-  const { nome, quantidade, preco } = req.body;
-  if (!nome || quantidade == null || preco == null) {
-    return res.status(400).json({ error: 'Campos obrigatórios: nome, quantidade, preco' });
-  }
-  const stmt = db.prepare('INSERT INTO produtos (nome, quantidade, preco, ativo) VALUES (?, ?, ?, 1)');
-  const result = stmt.run(nome, quantidade, preco);
-  res.status(201).json({ id: result.lastInsertRowid, nome, quantidade, preco, ativo: 1 });
-});
-
-// PUT: atualiza produto
-app.put('/api/produtos/:id', (req, res) => {
-  const { id } = req.params;
-  const { nome, quantidade, preco } = req.body;
-  const stmt = db.prepare('UPDATE produtos SET nome = ?, quantidade = ?, preco = ? WHERE id = ? AND ativo = 1');
-  const result = stmt.run(nome, quantidade, preco, id);
-  if (result.changes === 0) return res.status(404).json({ error: 'Produto não encontrado' });
-  res.json({ id: Number(id), nome, quantidade, preco, ativo: 1 });
-});
-
-// DELETE: soft delete (marca como inativo)
-app.delete('/api/produtos/:id', (req, res) => {
-  const { id } = req.params;
-  const stmt = db.prepare('UPDATE produtos SET ativo = 0 WHERE id = ?');
-  const result = stmt.run(id);
-  if (result.changes === 0) return res.status(404).json({ error: 'Produto não encontrado' });
-  res.json({ success: true, message: 'Produto desativado com sucesso' });
-});
-
-// --- CLIENTES ---
-app.get('/api/clientes', (req, res) => {
-  const clientes = db.prepare('SELECT * FROM clientes').all();
-  res.json(clientes);
-});
-
-app.post('/api/clientes', (req, res) => {
-  const { nome, email } = req.body;
-  if (!nome) return res.status(400).json({ error: 'Nome é obrigatório' });
-  const stmt = db.prepare('INSERT INTO clientes (nome, email) VALUES (?, ?)');
-  const result = stmt.run(nome, email || null);
-  res.status(201).json({ id: result.lastInsertRowid, nome, email });
-});
-
-app.put('/api/clientes/:id', (req, res) => {
-  const { id } = req.params;
-  const { nome, email } = req.body;
-  const stmt = db.prepare('UPDATE clientes SET nome = ?, email = ? WHERE id = ?');
-  const result = stmt.run(nome, email, id);
-  if (result.changes === 0) return res.status(404).json({ error: 'Cliente não encontrado' });
-  res.json({ id: Number(id), nome, email });
-});
-
-app.delete('/api/clientes/:id', (req, res) => {
-  const { id } = req.params;
-  const deleteItens = db.prepare('DELETE FROM itens_venda WHERE vendaId IN (SELECT id FROM vendas WHERE clienteId = ?)');
-  const deleteVendas = db.prepare('DELETE FROM vendas WHERE clienteId = ?');
-  const deleteCliente = db.prepare('DELETE FROM clientes WHERE id = ?');
+// Criar tabelas
+db.serialize(() => {
+  db.run(`CREATE TABLE IF NOT EXISTS produtos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nome TEXT NOT NULL,
+    quantidade INTEGER NOT NULL DEFAULT 0,
+    preco REAL NOT NULL,
+    ativo INTEGER NOT NULL DEFAULT 1
+  )`);
   
-  const transaction = db.transaction(() => {
-    deleteItens.run(id);
-    deleteVendas.run(id);
-    deleteCliente.run(id);
-  });
-  transaction();
-  res.json({ success: true });
-});
-
-// --- VENDAS ---
-app.get('/api/vendas', (req, res) => {
-  const vendas = db.prepare('SELECT * FROM vendas ORDER BY id DESC').all();
-  for (let venda of vendas) {
-    venda.itens = db.prepare('SELECT * FROM itens_venda WHERE vendaId = ?').all(venda.id);
-  }
-  res.json(vendas);
-});
-
-app.post('/api/vendas', (req, res) => {
-  const { clienteId, itens } = req.body;
-  if (!clienteId || !itens || itens.length === 0) {
-    return res.status(400).json({ error: 'clienteId e itens são obrigatórios' });
-  }
+  db.run(`CREATE TABLE IF NOT EXISTS clientes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nome TEXT NOT NULL,
+    email TEXT
+  )`);
   
-  let total = 0;
-  const itensProcessados = [];
+  db.run(`CREATE TABLE IF NOT EXISTS vendas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    clienteId INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    total REAL NOT NULL
+  )`);
   
-  for (let item of itens) {
-    const produto = db.prepare('SELECT * FROM produtos WHERE id = ? AND ativo = 1').get(item.produtoId);
-    if (!produto) return res.status(400).json({ error: `Produto ${item.produtoId} não encontrado ou inativo` });
-    if (produto.quantidade < item.quantidade) {
-      return res.status(400).json({ error: `Estoque insuficiente para ${produto.nome}` });
+  db.run(`CREATE TABLE IF NOT EXISTS itens_venda (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    vendaId INTEGER NOT NULL,
+    produtoId INTEGER NOT NULL,
+    quantidade INTEGER NOT NULL,
+    precoUnitario REAL NOT NULL
+  )`);
+
+  // Dados iniciais
+  db.get('SELECT COUNT(*) as total FROM produtos', [], (err, row) => {
+    if (row.total === 0) {
+      db.run("INSERT INTO produtos (nome, quantidade, preco) VALUES ('Arroz 5kg', 20, 18.90)");
+      db.run("INSERT INTO produtos (nome, quantidade, preco) VALUES ('Feijão 1kg', 35, 7.50)");
+      db.run("INSERT INTO produtos (nome, quantidade, preco) VALUES ('Óleo de Soja', 50, 6.99)");
     }
-    const subtotal = item.quantidade * produto.preco;
-    total += subtotal;
-    itensProcessados.push({ ...item, precoUnitario: produto.preco });
+  });
+
+  db.get('SELECT COUNT(*) as total FROM clientes', [], (err, row) => {
+    if (row.total === 0) {
+      db.run("INSERT INTO clientes (nome, email) VALUES ('João Silva', 'joao@email.com')");
+    }
+  });
+});
+
+// Helper para queries
+function query(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.all(sql, params, (err, rows) => {
+      if (err) reject(err);
+      else resolve(rows);
+    });
+  });
+}
+
+function run(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.run(sql, params, function(err) {
+      if (err) reject(err);
+      else resolve({ id: this.lastID, changes: this.changes });
+    });
+  });
+}
+
+// ========== ROTAS ==========
+
+// GET /api/produtos - retorna ARRAY DIRETO
+app.get('/api/produtos', async (req, res) => {
+  try {
+    const produtos = await query('SELECT * FROM produtos WHERE ativo = 1');
+    res.json(produtos);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
-  
-  const data = new Date().toLocaleString('pt-BR');
-  
-  const transaction = db.transaction(() => {
-    const insertVenda = db.prepare('INSERT INTO vendas (clienteId, data, total) VALUES (?, ?, ?)');
-    const resultVenda = insertVenda.run(clienteId, data, total);
-    const vendaId = resultVenda.lastInsertRowid;
+});
+
+// GET /api/clientes - retorna ARRAY DIRETO
+app.get('/api/clientes', async (req, res) => {
+  try {
+    const clientes = await query('SELECT * FROM clientes');
+    res.json(clientes);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/vendas - retorna ARRAY DIRETO
+app.get('/api/vendas', async (req, res) => {
+  try {
+    const vendas = await query('SELECT * FROM vendas ORDER BY id DESC');
+    res.json(vendas);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/produtos
+app.post('/api/produtos', async (req, res) => {
+  const { nome, quantidade, preco } = req.body;
+  try {
+    const result = await run(
+      'INSERT INTO produtos (nome, quantidade, preco, ativo) VALUES (?, ?, ?, 1)',
+      [nome, quantidade, preco]
+    );
+    res.status(201).json({ id: result.id, nome, quantidade, preco, ativo: 1 });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PUT /api/produtos/:id
+app.put('/api/produtos/:id', async (req, res) => {
+  const { nome, quantidade, preco } = req.body;
+  try {
+    const result = await run(
+      'UPDATE produtos SET nome = ?, quantidade = ?, preco = ? WHERE id = ? AND ativo = 1',
+      [nome, quantidade, preco, req.params.id]
+    );
+    if (result.changes === 0) return res.status(404).json({ error: 'Produto não encontrado' });
+    res.json({ id: Number(req.params.id), nome, quantidade, preco, ativo: 1 });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/produtos/:id (soft delete)
+app.delete('/api/produtos/:id', async (req, res) => {
+  try {
+    await run('UPDATE produtos SET ativo = 0 WHERE id = ?', [req.params.id]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/clientes
+app.post('/api/clientes', async (req, res) => {
+  const { nome, email } = req.body;
+  try {
+    const result = await run(
+      'INSERT INTO clientes (nome, email) VALUES (?, ?)',
+      [nome, email || null]
+    );
+    res.status(201).json({ id: result.id, nome, email });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PUT /api/clientes/:id
+app.put('/api/clientes/:id', async (req, res) => {
+  const { nome, email } = req.body;
+  try {
+    const result = await run(
+      'UPDATE clientes SET nome = ?, email = ? WHERE id = ?',
+      [nome, email, req.params.id]
+    );
+    if (result.changes === 0) return res.status(404).json({ error: 'Cliente não encontrado' });
+    res.json({ id: Number(req.params.id), nome, email });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/clientes/:id
+app.delete('/api/clientes/:id', async (req, res) => {
+  try {
+    await run('DELETE FROM itens_venda WHERE vendaId IN (SELECT id FROM vendas WHERE clienteId = ?)', [req.params.id]);
+    await run('DELETE FROM vendas WHERE clienteId = ?', [req.params.id]);
+    await run('DELETE FROM clientes WHERE id = ?', [req.params.id]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/vendas
+app.post('/api/vendas', async (req, res) => {
+  const { clienteId, itens } = req.body;
+  try {
+    let total = 0;
+    const itensProcessados = [];
     
-    const insertItem = db.prepare('INSERT INTO itens_venda (vendaId, produtoId, quantidade, precoUnitario) VALUES (?, ?, ?, ?)');
-    const updateEstoque = db.prepare('UPDATE produtos SET quantidade = quantidade - ? WHERE id = ?');
+    for (let item of itens) {
+      const produtos = await query('SELECT * FROM produtos WHERE id = ? AND ativo = 1', [item.produtoId]);
+      if (produtos.length === 0) {
+        return res.status(400).json({ error: 'Produto não encontrado ou inativo' });
+      }
+      const produto = produtos[0];
+      if (produto.quantidade < item.quantidade) {
+        return res.status(400).json({ error: `Estoque insuficiente para ${produto.nome}` });
+      }
+      total += item.quantidade * produto.preco;
+      itensProcessados.push({ ...item, precoUnitario: produto.preco });
+    }
+    
+    const data = new Date().toLocaleString('pt-BR');
+    const result = await run('INSERT INTO vendas (clienteId, data, total) VALUES (?, ?, ?)', [clienteId, data, total]);
     
     for (let item of itensProcessados) {
-      insertItem.run(vendaId, item.produtoId, item.quantidade, item.precoUnitario);
-      updateEstoque.run(item.quantidade, item.produtoId);
+      await run(
+        'INSERT INTO itens_venda (vendaId, produtoId, quantidade, precoUnitario) VALUES (?, ?, ?, ?)',
+        [result.id, item.produtoId, item.quantidade, item.precoUnitario]
+      );
+      await run('UPDATE produtos SET quantidade = quantidade - ? WHERE id = ?', [item.quantidade, item.produtoId]);
     }
-  });
-  
-  transaction();
-  res.status(201).json({ success: true, id: db.prepare('SELECT last_insert_rowid() as id').get().id });
+    
+    res.status(201).json({ success: true, id: result.id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-app.delete('/api/vendas/:id', (req, res) => {
-  const { id } = req.params;
-  const venda = db.prepare('SELECT * FROM vendas WHERE id = ?').get(id);
-  if (!venda) return res.status(404).json({ error: 'Venda não encontrada' });
-  
-  const itens = db.prepare('SELECT * FROM itens_venda WHERE vendaId = ?').all(id);
-  const updateEstoque = db.prepare('UPDATE produtos SET quantidade = quantidade + ? WHERE id = ?');
-  
-  const transaction = db.transaction(() => {
+// DELETE /api/vendas/:id
+app.delete('/api/vendas/:id', async (req, res) => {
+  try {
+    const vendas = await query('SELECT * FROM vendas WHERE id = ?', [req.params.id]);
+    if (vendas.length === 0) return res.status(404).json({ error: 'Venda não encontrada' });
+    
+    const itens = await query('SELECT * FROM itens_venda WHERE vendaId = ?', [req.params.id]);
     for (let item of itens) {
-      updateEstoque.run(item.quantidade, item.produtoId);
+      await run('UPDATE produtos SET quantidade = quantidade + ? WHERE id = ?', [item.quantidade, item.produtoId]);
     }
-    db.prepare('DELETE FROM itens_venda WHERE vendaId = ?').run(id);
-    db.prepare('DELETE FROM vendas WHERE id = ?').run(id);
-  });
-  transaction();
-  res.json({ success: true });
+    await run('DELETE FROM itens_venda WHERE vendaId = ?', [req.params.id]);
+    await run('DELETE FROM vendas WHERE id = ?', [req.params.id]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-// --- RELATÓRIOS ---
-app.get('/api/relatorios/geral', (req, res) => {
-  const totalProdutos = db.prepare('SELECT COUNT(*) AS total FROM produtos WHERE ativo = 1').get().total;
-  const totalClientes = db.prepare('SELECT COUNT(*) AS total FROM clientes').get().total;
-  const totalVendas = db.prepare('SELECT COUNT(*) AS total FROM vendas').get().total;
-  const faturamento = db.prepare('SELECT SUM(total) as total FROM vendas').get().total || 0;
-  const estoqueValor = db.prepare('SELECT SUM(quantidade * preco) as total FROM produtos WHERE ativo = 1').get().total || 0;
-  
-  res.json({
-    totalProdutos,
-    totalClientes,
-    totalVendas,
-    faturamento,
-    estoqueValor
-  });
+// Relatório geral
+app.get('/api/relatorios/geral', async (req, res) => {
+  try {
+    const totalProdutos = (await query('SELECT COUNT(*) as total FROM produtos WHERE ativo = 1'))[0].total;
+    const totalClientes = (await query('SELECT COUNT(*) as total FROM clientes'))[0].total;
+    const totalVendas = (await query('SELECT COUNT(*) as total FROM vendas'))[0].total;
+    const faturamento = (await query('SELECT SUM(total) as total FROM vendas'))[0].total || 0;
+    const estoqueValor = (await query('SELECT SUM(quantidade * preco) as total FROM produtos WHERE ativo = 1'))[0].total || 0;
+    
+    res.json({ totalProdutos, totalClientes, totalVendas, faturamento, estoqueValor });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
+// Iniciar servidor
 app.listen(PORT, () => {
   console.log(`Servidor rodando em http://localhost:${PORT}`);
 });
